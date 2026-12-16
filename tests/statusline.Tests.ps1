@@ -1172,6 +1172,42 @@ Describe 'Compute-DerivedFields' {
         $data.context_window.used_tokens | Should -Be 30000
     }
 
+    It 'uses the auto-compact window as context_window_size when used_percentage refers to it' -ForEach @(
+        @{ Tokens = 344100; Pct = 86; Window = 400000 }   # values reported by /context
+        @{ Tokens = 20000;  Pct = 5;  Window = 400000 }   # early in a session
+        @{ Tokens = 159840; Pct = 64; Window = 250000 }
+        @{ Tokens = 292500; Pct = 90; Window = 325000 }
+    ) {
+        $data = [PSCustomObject]@{
+            context_window = [PSCustomObject]@{
+                context_window_size  = 1000000
+                total_input_tokens   = $Tokens
+                used_percentage      = $Pct
+                remaining_percentage = 100 - $Pct
+            }
+        }
+        Compute-DerivedFields -Data $data
+        $data.context_window.context_window_size | Should -Be $Window
+        $data.context_window.used_tokens         | Should -Be ($Window * $Pct / 100)
+        $data.context_window.remain_tokens       | Should -Be ($Window * (100 - $Pct) / 100)
+    }
+
+    It 'keeps context_window_size when used_percentage refers to it' -ForEach @(
+        @{ Tokens = 159840; Pct = 16 }
+        @{ Tokens = 4000;   Pct = 0 }
+        @{ Tokens = 0;      Pct = $null }
+    ) {
+        $data = [PSCustomObject]@{
+            context_window = [PSCustomObject]@{
+                context_window_size = 1000000
+                total_input_tokens  = $Tokens
+                used_percentage     = $Pct
+            }
+        }
+        Compute-DerivedFields -Data $data
+        $data.context_window.context_window_size | Should -Be 1000000
+    }
+
     It 'sets remain_tokens correctly' {
         $data = [PSCustomObject]@{
             context_window = [PSCustomObject]@{

@@ -1355,6 +1355,7 @@ function Get-RateLimitsData {
     General-purpose hook for all derived field computations. Computes:
     - context_window.cache_efficiency = prompt_cache.hit_ratio * 100, falling back to
       cache_read_input_tokens / total_input_tokens * 100 on payloads without prompt_cache
+    - context_window.context_window_size = auto-compact window, when used_percentage refers to it
     - context_window.used_tokens      = context_window_size * used_percentage / 100
     - context_window.remain_tokens    = context_window_size * remaining_percentage / 100
     Guards prevent computation when required inputs are null or zero.
@@ -1383,9 +1384,26 @@ function Compute-DerivedFields {
                                           -NotePropertyValue $efficiency -Force
     }
 
-    # used_tokens = floor(context_window_size * used_percentage / 100)
+    # Since Claude Code 2.1.336 used_percentage counts against the auto-compact window, while
+    # context_window_size still reports the model's full window. The payload does not contain
+    # the auto-compact window, so recover it from tokens and percentage. The percentage is
+    # rounded, so pick the roundest size that still fits it.
     $ctxSize  = Get-NestedValue $Data 'context_window.context_window_size'
     $usedPct  = Get-NestedValue $Data 'context_window.used_percentage'
+    $tokens   = Get-NestedValue $Data 'context_window.total_input_tokens'
+    if ($ctxSize -gt 0 -and $usedPct -gt 0 -and $tokens -gt 0 -and
+        [Math]::Abs($tokens * 100 / $ctxSize - $usedPct) -gt 1) {
+        foreach ($step in 100000, 50000, 10000, 1000) {
+            $window = [long]([Math]::Round($tokens * 100 / $usedPct / $step) * $step)
+            if ($window -gt 0 -and [Math]::Abs($tokens * 100 / $window - $usedPct) -le 0.5) {
+                $ctxSize = $window
+                $Data.context_window.context_window_size = $window
+                break
+            }
+        }
+    }
+
+    # used_tokens = floor(context_window_size * used_percentage / 100)
     if ($null -ne $ctxSize -and [double]$ctxSize -gt 0 -and $null -ne $usedPct) {
         $usedTokens = [math]::Floor([double]$ctxSize * [double]$usedPct / 100)
         $Data.context_window | Add-Member -NotePropertyName 'used_tokens' `
